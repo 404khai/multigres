@@ -20,6 +20,7 @@ import (
 	"log/slog"
 	"math/rand/v2"
 	"path"
+	"strings"
 	"sync"
 	"time"
 
@@ -490,16 +491,20 @@ func (lb *loadBalancer) isUnknownDatabase(database string) bool {
 	if lb.databases == nil {
 		return false
 	}
-	// The name is unauthenticated input and routing matches it literally. A
-	// name the topology path would normalize (".." escaping the registry, or
-	// "db/" aliasing "db") cannot name a database this gateway routes.
-	if path.Join(topoclient.DatabasesPath, database) != topoclient.DatabasesPath+"/"+database {
+	// The name is unauthenticated input: a read that would resolve outside the
+	// registry's directory cannot find a registered database.
+	if !strings.HasPrefix(path.Join(topoclient.DatabasesPath, database), topoclient.DatabasesPath+"/") {
 		return true
 	}
 	ctx, cancel := context.WithTimeout(lb.ctx, databaseLookupTimeout)
 	defer cancel()
-	_, err := lb.databases.GetDatabase(ctx, database)
-	return errors.Is(err, &topoclient.TopoError{Code: topoclient.NoNode})
+	record, err := lb.databases.GetDatabase(ctx, database)
+	if errors.Is(err, &topoclient.TopoError{Code: topoclient.NoNode}) {
+		return true
+	}
+	// The topology path normalizes the name ("db/" reads "db"), but routing
+	// matches it literally: a record registered under another name is not it.
+	return err == nil && record.GetName() != "" && record.GetName() != database
 }
 
 // getConnectionByID returns a poolerConnection for a specific pooler ID.

@@ -364,8 +364,8 @@ func TestLoadBalancer_RegisteredOrUnverifiedDatabaseKeepsCannotConnectNow(t *tes
 	}
 }
 
-func TestLoadBalancer_NonCanonicalDatabaseNameSkipsRead(t *testing.T) {
-	for _, database := range []string{"../shadow", "..", ".", "", "a/../..", "tenant/", "tenant//a", "/tenant"} {
+func TestLoadBalancer_DatabaseNameOutsideRegistrySkipsRead(t *testing.T) {
+	for _, database := range []string{"../shadow", "..", ".", "", "a/../.."} {
 		t.Run(database, func(t *testing.T) {
 			lb := newTestLB(t, "zone1")
 			// A registry read would fail and keep 57P03; only skipping it
@@ -389,6 +389,15 @@ func TestLoadBalancer_NonCanonicalDatabaseNameSkipsRead(t *testing.T) {
 		var diagnostic *mterrors.PgDiagnostic
 		require.ErrorAs(t, err, &diagnostic)
 		assert.Equal(t, mterrors.PgSSInvalidCatalogName, diagnostic.Code)
+	})
+
+	t.Run("registered non-canonical name", func(t *testing.T) {
+		lb := newTestLB(t, "zone1")
+		withDatabaseRegistry(t, lb, "tenant/")
+		target := protoutil.NewTarget("tenant/", constants.DefaultTableGroup, "0", query.Mode_MODE_WRITABLE)
+
+		_, err := lb.getConnection(target)
+		assert.True(t, isNoWritablePrimaryError(err), "a registered database keeps 57P03")
 	})
 
 	t.Run("registered name containing a slash", func(t *testing.T) {
