@@ -219,6 +219,76 @@ func TestLoadBalancer_WritableUnavailableCarriesCannotConnectNow(t *testing.T) {
 	}
 }
 
+func TestLoadBalancer_UnknownDatabaseReturnsInvalidCatalogName(t *testing.T) {
+	const unknownDB = "no_such_db"
+
+	for _, mode := range []query.Mode{query.Mode_MODE_WRITABLE, query.Mode_MODE_CONSISTENT, query.Mode_MODE_INCONSISTENT} {
+		t.Run(mode.String(), func(t *testing.T) {
+			lb := newTestLB(t, "zone1")
+			addPoolerForTest(t, lb, createTestMultipooler("replica1", "zone1", constants.DefaultTableGroup, "0", clustermetadatapb.PoolerType_REPLICA))
+
+			target := protoutil.NewTarget(unknownDB, constants.DefaultTableGroup, "0", mode)
+			_, err := lb.getConnection(target)
+			require.Error(t, err)
+			assert.Equal(t, mtrpcpb.Code_NOT_FOUND, mterrors.Code(err))
+			assert.False(t, isNoWritablePrimaryError(err), "unknown database must not be buffered as a failover")
+			assert.Equal(t, actionFail, classifyError(err, target, true))
+
+			var diagnostic *mterrors.PgDiagnostic
+			require.ErrorAs(t, err, &diagnostic)
+			assert.Equal(t, "ERROR", diagnostic.Severity)
+			assert.Equal(t, mterrors.PgSSInvalidCatalogName, diagnostic.Code)
+			assert.Equal(t, `database "no_such_db" does not exist`, diagnostic.Message)
+		})
+	}
+}
+
+func TestLoadBalancer_KnownOrUndiscoveredDatabaseKeepsCannotConnectNow(t *testing.T) {
+	tests := []struct {
+		name  string
+		setup func(t *testing.T) *loadBalancer
+	}{
+		{
+			name: "known database without a leader",
+			setup: func(t *testing.T) *loadBalancer {
+				lb := newTestLB(t, "zone1")
+				addPoolerForTest(t, lb, createTestMultipooler("replica1", "zone1", constants.DefaultTableGroup, "0", clustermetadatapb.PoolerType_REPLICA))
+				return lb
+			},
+		},
+		{
+			name: "no poolers discovered yet",
+			setup: func(t *testing.T) *loadBalancer {
+				return newTestLB(t, "zone1")
+			},
+		},
+		{
+			name: "no pooler cache",
+			setup: func(t *testing.T) *loadBalancer {
+				lb := newTestLB(t, "zone1")
+				lb.cache = nil
+				return lb
+			},
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			lb := tt.setup(t)
+			target := protoutil.NewTarget(constants.DefaultPostgresDatabase, constants.DefaultTableGroup, "0", query.Mode_MODE_WRITABLE)
+
+			_, err := lb.getConnection(target)
+			require.Error(t, err)
+			assert.True(t, isNoWritablePrimaryError(err))
+			assert.Equal(t, actionBuffer, classifyError(err, target, false))
+
+			var diagnostic *mterrors.PgDiagnostic
+			require.ErrorAs(t, err, &diagnostic)
+			assert.Equal(t, mterrors.PgSSCannotConnectNow, diagnostic.Code)
+		})
+	}
+}
+
 func TestLoadBalancer_GetConnection_NoMatch(t *testing.T) {
 	lb := newTestLB(t, "zone1")
 

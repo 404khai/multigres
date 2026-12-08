@@ -374,6 +374,9 @@ func (lb *loadBalancer) getConnection(target *query.Target) (*poolerConnection, 
 	routesToLeader := mode == query.Mode_MODE_WRITABLE || mode == query.Mode_MODE_CONSISTENT
 	if routesToLeader {
 		if !haveLeader {
+			if lb.isUnknownDatabase(sk.GetDatabase()) {
+				return nil, newUnknownDatabaseError(sk.GetDatabase())
+			}
 			return nil, newNoWritablePrimaryError(
 				"no leader observed yet for database=%s, tablegroup=%s, shard=%s",
 				sk.GetDatabase(), sk.GetTableGroup(), sk.GetShard())
@@ -420,6 +423,9 @@ func (lb *loadBalancer) getConnection(target *query.Target) (*poolerConnection, 
 	}
 
 	if len(candidates) == 0 {
+		if lb.isUnknownDatabase(sk.GetDatabase()) {
+			return nil, newUnknownDatabaseError(sk.GetDatabase())
+		}
 		return nil, mterrors.Errorf(mtrpcpb.Code_UNAVAILABLE,
 			"no pooler found for target: database=%s, tablegroup=%s, shard=%s, mode=%s",
 			sk.GetDatabase(), sk.GetTableGroup(), sk.GetShard(), mode.String())
@@ -433,6 +439,26 @@ func (lb *loadBalancer) getConnection(target *query.Target) (*poolerConnection, 
 			target.GetShardRef().GetTableGroup(), target.GetShardRef().GetShard())
 	}
 	return selected, nil
+}
+
+// isUnknownDatabase reports whether the gateway's topology view has poolers
+// but none of them serve database. An empty view (no cache, or a gateway that
+// has not discovered any poolers yet) never reports a database as unknown, so
+// startup races keep the retryable 57P03 instead of a false 3D000.
+func (lb *loadBalancer) isUnknownDatabase(database string) bool {
+	if lb.cache == nil {
+		return false
+	}
+	entries := lb.cache.All()
+	if len(entries) == 0 {
+		return false
+	}
+	for _, entry := range entries {
+		if entry.Pooler.GetShardRef().GetDatabase() == database {
+			return false
+		}
+	}
+	return true
 }
 
 // getConnectionByID returns a poolerConnection for a specific pooler ID.
