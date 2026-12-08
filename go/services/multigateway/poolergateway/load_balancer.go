@@ -19,6 +19,7 @@ import (
 	"errors"
 	"log/slog"
 	"math/rand/v2"
+	"path"
 	"strings"
 	"sync"
 	"time"
@@ -490,9 +491,9 @@ func (lb *loadBalancer) isUnknownDatabase(database string) bool {
 	if lb.databases == nil {
 		return false
 	}
-	// A name that is not a single path segment cannot be registered, and
-	// reading it would resolve outside the registry's directory.
-	if database == "" || database == "." || database == ".." || strings.Contains(database, "/") {
+	// The name is unauthenticated input: a read that would resolve outside the
+	// registry's directory cannot find a registered database.
+	if !strings.HasPrefix(path.Join(topoclient.DatabasesPath, database), topoclient.DatabasesPath+"/") {
 		return true
 	}
 	ctx, cancel := context.WithTimeout(lb.ctx, databaseLookupTimeout)
