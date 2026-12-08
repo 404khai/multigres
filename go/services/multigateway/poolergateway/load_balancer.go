@@ -20,7 +20,6 @@ import (
 	"log/slog"
 	"math/rand/v2"
 	"path"
-	"strings"
 	"sync"
 	"time"
 
@@ -491,9 +490,10 @@ func (lb *loadBalancer) isUnknownDatabase(database string) bool {
 	if lb.databases == nil {
 		return false
 	}
-	// The name is unauthenticated input: a read that would resolve outside the
-	// registry's directory cannot find a registered database.
-	if !strings.HasPrefix(path.Join(topoclient.DatabasesPath, database), topoclient.DatabasesPath+"/") {
+	// The name is unauthenticated input and routing matches it literally. A
+	// name the topology path would normalize (".." escaping the registry, or
+	// "db/" aliasing "db") cannot name a database this gateway routes.
+	if path.Join(topoclient.DatabasesPath, database) != topoclient.DatabasesPath+"/"+database {
 		return true
 	}
 	ctx, cancel := context.WithTimeout(lb.ctx, databaseLookupTimeout)
