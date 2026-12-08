@@ -51,8 +51,8 @@ func isNoWritablePrimaryError(err error) bool {
 	return errors.As(err, &target)
 }
 
-// newUnknownDatabaseError reports that no pooler in the gateway's topology
-// view serves database, matching PostgreSQL's 3D000 for an unknown catalog.
+// newUnknownDatabaseError reports that the topology's database registry has no
+// record of database, matching PostgreSQL's 3D000 for an unknown catalog.
 // It is deliberately not UNAVAILABLE or a noWritablePrimaryError: retrying or
 // buffering cannot make an unregistered database appear.
 func newUnknownDatabaseError(database string) error {

@@ -53,8 +53,8 @@ const nonexistentDB = "no_such_db_xyz"
 // time:
 //   - Direct PostgreSQL validates the catalog during startup.
 //   - The multigateway routes the credential lookup to the requested database;
-//     no pooler in its topology view serves that database, so it reports the
-//     database as unknown instead of the retryable 57P03 (cannot_connect_now).
+//     the topology's database registry has no such database, so it reports it
+//     as unknown instead of the retryable 57P03 (cannot_connect_now).
 func TestNonexistentDatabaseConnectBehavior(t *testing.T) {
 	if testing.Short() {
 		t.Skip("skipping in short mode")

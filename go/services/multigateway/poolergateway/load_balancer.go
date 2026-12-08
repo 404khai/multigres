@@ -219,6 +219,10 @@ type loadBalancer struct {
 	// cache.Start with hooks that close over the LB.
 	cache *poolerwatch.PoolerCache[*poolerConnection]
 
+	// databases is the topology's database registry, consulted only after
+	// routing fails to decide whether the database exists. May be nil.
+	databases databaseRegistry
+
 	// onLeaderServing is called when a new consensus leader is observed
 	// serving via its health stream. Used to stop failover buffering for
 	// the shard. May be nil.
@@ -269,7 +273,19 @@ type loadBalancerOpts struct {
 	// riders. Callers construct the cache without hooks, pass it here, then
 	// call cache.Start with hooks that close over the resulting LB.
 	Cache *poolerwatch.PoolerCache[*poolerConnection]
+
+	// Databases is the topology's database registry, used to report an
+	// unregistered database as 3D000 instead of 57P03. Optional.
+	Databases databaseRegistry
 }
+
+// databaseRegistry reads database records from the global topology.
+type databaseRegistry interface {
+	GetDatabase(ctx context.Context, database string) (*clustermetadatapb.Database, error)
+}
+
+// databaseLookupTimeout bounds the registry read made after routing fails.
+const databaseLookupTimeout = 2 * time.Second
 
 // newLoadBalancer creates a loadBalancer. The cache supplied via opts.Cache
 // must be started by the caller after construction (via cache.Start with
@@ -285,6 +301,7 @@ func newLoadBalancer(opts loadBalancerOpts) *loadBalancer {
 		lowReplicationLagNs:           opts.LowLag.Nanoseconds(),
 		highReplicationLagToleranceNs: opts.HighTolerance.Nanoseconds(),
 		cache:                         opts.Cache,
+		databases:                     opts.Databases,
 	}
 }
 
@@ -441,24 +458,27 @@ func (lb *loadBalancer) getConnection(target *query.Target) (*poolerConnection, 
 	return selected, nil
 }
 
-// isUnknownDatabase reports whether the gateway's topology view has poolers
-// but none of them serve database. An empty view (no cache, or a gateway that
-// has not discovered any poolers yet) never reports a database as unknown, so
-// startup races keep the retryable 57P03 instead of a false 3D000.
+// isUnknownDatabase reports whether database is absent from the global
+// topology's database registry. Pooler discovery is not authoritative: a
+// registered database whose poolers are restarting or not yet discovered must
+// keep the retryable 57P03, so only a NoNode from the registry counts. Any
+// other outcome (no registry, a pooler serving the database, a lookup error)
+// reports the database as known.
 func (lb *loadBalancer) isUnknownDatabase(database string) bool {
-	if lb.cache == nil {
+	if lb.databases == nil {
 		return false
 	}
-	entries := lb.cache.All()
-	if len(entries) == 0 {
-		return false
-	}
-	for _, entry := range entries {
-		if entry.Pooler.GetShardRef().GetDatabase() == database {
-			return false
+	if lb.cache != nil {
+		for _, entry := range lb.cache.All() {
+			if entry.Pooler.GetShardRef().GetDatabase() == database {
+				return false
+			}
 		}
 	}
-	return true
+	ctx, cancel := context.WithTimeout(lb.ctx, databaseLookupTimeout)
+	defer cancel()
+	_, err := lb.databases.GetDatabase(ctx, database)
+	return errors.Is(err, &topoclient.TopoError{Code: topoclient.NoNode})
 }
 
 // getConnectionByID returns a poolerConnection for a specific pooler ID.

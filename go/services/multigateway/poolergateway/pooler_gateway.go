@@ -245,6 +245,7 @@ func NewPoolerGateway(opts PoolerGatewayOpts) *PoolerGateway {
 		HighTolerance:   opts.HighTolerance,
 		OnLeaderServing: onLeaderServing,
 		Cache:           cache,
+		Databases:       opts.Source,
 	})
 
 	onHealthUpdate := lb.onPoolerHealthUpdate

@@ -430,6 +430,7 @@ func TestGetAuthCredentials_NoWritablePrimaryReachesClientAsCannotConnectNow(t *
 func TestGetAuthCredentials_UnknownDatabaseReachesClientAsInvalidCatalogName(t *testing.T) {
 	lb := newTestLB(t, "zone1")
 	addPoolerForTest(t, lb, createTestMultipooler("primary", "zone1", constants.DefaultTableGroup, constants.DefaultShard, clustermetadatapb.PoolerType_PRIMARY))
+	withDatabaseRegistry(t, lb, constants.DefaultPostgresDatabase)
 	logger := slog.New(slog.DiscardHandler)
 	pg := &PoolerGateway{loadBalancer: lb, logger: logger}
 	credentialProvider := auth.NewPoolerCredentialProvider(pg, nil)

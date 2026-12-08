@@ -15,6 +15,7 @@
 package poolergateway
 
 import (
+	"context"
 	"errors"
 	"testing"
 
@@ -27,6 +28,7 @@ import (
 	"github.com/multigres/multigres/go/common/mterrors"
 	"github.com/multigres/multigres/go/common/protoutil"
 	"github.com/multigres/multigres/go/common/topoclient"
+	"github.com/multigres/multigres/go/common/topoclient/memorytopo"
 	clustermetadatapb "github.com/multigres/multigres/go/pb/clustermetadata"
 	mtrpcpb "github.com/multigres/multigres/go/pb/mtrpc"
 	"github.com/multigres/multigres/go/pb/multipoolerservice"
@@ -219,53 +221,125 @@ func TestLoadBalancer_WritableUnavailableCarriesCannotConnectNow(t *testing.T) {
 	}
 }
 
+// withDatabaseRegistry gives lb an in-memory topology registry holding
+// databases, standing in for the global topology's database records.
+func withDatabaseRegistry(t *testing.T, lb *loadBalancer, databases ...string) {
+	t.Helper()
+	ts := memorytopo.NewServer(t.Context(), "zone1")
+	t.Cleanup(func() { _ = ts.Close() })
+	for _, database := range databases {
+		require.NoError(t, ts.CreateDatabase(t.Context(), database, &clustermetadatapb.Database{Name: database}))
+	}
+	lb.databases = ts
+}
+
+// failingDatabaseRegistry is a registry whose reads fail without NoNode, as
+// when the global topology is unreachable.
+type failingDatabaseRegistry struct{}
+
+func (failingDatabaseRegistry) GetDatabase(context.Context, string) (*clustermetadatapb.Database, error) {
+	return nil, topoclient.NewError(topoclient.Timeout, "databases")
+}
+
 func TestLoadBalancer_UnknownDatabaseReturnsInvalidCatalogName(t *testing.T) {
 	const unknownDB = "no_such_db"
 
-	for _, mode := range []query.Mode{query.Mode_MODE_WRITABLE, query.Mode_MODE_CONSISTENT, query.Mode_MODE_INCONSISTENT} {
-		t.Run(mode.String(), func(t *testing.T) {
-			lb := newTestLB(t, "zone1")
-			addPoolerForTest(t, lb, createTestMultipooler("replica1", "zone1", constants.DefaultTableGroup, "0", clustermetadatapb.PoolerType_REPLICA))
-
-			target := protoutil.NewTarget(unknownDB, constants.DefaultTableGroup, "0", mode)
-			_, err := lb.getConnection(target)
-			require.Error(t, err)
-			assert.Equal(t, mtrpcpb.Code_NOT_FOUND, mterrors.Code(err))
-			assert.False(t, isNoWritablePrimaryError(err), "unknown database must not be buffered as a failover")
-			assert.Equal(t, actionFail, classifyError(err, target, true))
-
-			var diagnostic *mterrors.PgDiagnostic
-			require.ErrorAs(t, err, &diagnostic)
-			assert.Equal(t, "ERROR", diagnostic.Severity)
-			assert.Equal(t, mterrors.PgSSInvalidCatalogName, diagnostic.Code)
-			assert.Equal(t, `database "no_such_db" does not exist`, diagnostic.Message)
-		})
-	}
-}
-
-func TestLoadBalancer_KnownOrUndiscoveredDatabaseKeepsCannotConnectNow(t *testing.T) {
 	tests := []struct {
 		name  string
 		setup func(t *testing.T) *loadBalancer
 	}{
 		{
-			name: "known database without a leader",
+			name: "other database has poolers",
 			setup: func(t *testing.T) *loadBalancer {
 				lb := newTestLB(t, "zone1")
 				addPoolerForTest(t, lb, createTestMultipooler("replica1", "zone1", constants.DefaultTableGroup, "0", clustermetadatapb.PoolerType_REPLICA))
+				withDatabaseRegistry(t, lb, constants.DefaultPostgresDatabase)
 				return lb
 			},
 		},
 		{
-			name: "no poolers discovered yet",
+			name: "no poolers discovered",
+			setup: func(t *testing.T) *loadBalancer {
+				lb := newTestLB(t, "zone1")
+				withDatabaseRegistry(t, lb, constants.DefaultPostgresDatabase)
+				return lb
+			},
+		},
+	}
+
+	for _, tt := range tests {
+		for _, mode := range []query.Mode{query.Mode_MODE_WRITABLE, query.Mode_MODE_CONSISTENT, query.Mode_MODE_INCONSISTENT} {
+			t.Run(tt.name+"/"+mode.String(), func(t *testing.T) {
+				lb := tt.setup(t)
+				target := protoutil.NewTarget(unknownDB, constants.DefaultTableGroup, "0", mode)
+				_, err := lb.getConnection(target)
+				require.Error(t, err)
+				assert.Equal(t, mtrpcpb.Code_NOT_FOUND, mterrors.Code(err))
+				assert.False(t, isNoWritablePrimaryError(err), "unknown database must not be buffered as a failover")
+				assert.Equal(t, actionFail, classifyError(err, target, true))
+
+				var diagnostic *mterrors.PgDiagnostic
+				require.ErrorAs(t, err, &diagnostic)
+				assert.Equal(t, "ERROR", diagnostic.Severity)
+				assert.Equal(t, mterrors.PgSSInvalidCatalogName, diagnostic.Code)
+				assert.Equal(t, `database "no_such_db" does not exist`, diagnostic.Message)
+			})
+		}
+	}
+}
+
+func TestLoadBalancer_RegisteredOrUnverifiedDatabaseKeepsCannotConnectNow(t *testing.T) {
+	const otherDB = "other_db"
+
+	tests := []struct {
+		name     string
+		database string
+		setup    func(t *testing.T) *loadBalancer
+	}{
+		{
+			name:     "registered database without a leader",
+			database: constants.DefaultPostgresDatabase,
+			setup: func(t *testing.T) *loadBalancer {
+				lb := newTestLB(t, "zone1")
+				addPoolerForTest(t, lb, createTestMultipooler("replica1", "zone1", constants.DefaultTableGroup, "0", clustermetadatapb.PoolerType_REPLICA))
+				withDatabaseRegistry(t, lb, constants.DefaultPostgresDatabase)
+				return lb
+			},
+		},
+		{
+			// The database's poolers are shut down or not yet discovered
+			// while another database's pooler is cached.
+			name:     "registered database with no cached poolers",
+			database: otherDB,
+			setup: func(t *testing.T) *loadBalancer {
+				lb := newTestLB(t, "zone1")
+				addPoolerForTest(t, lb, createTestMultipooler("replica1", "zone1", constants.DefaultTableGroup, "0", clustermetadatapb.PoolerType_REPLICA))
+				withDatabaseRegistry(t, lb, constants.DefaultPostgresDatabase, otherDB)
+				return lb
+			},
+		},
+		{
+			name:     "registry unreachable",
+			database: otherDB,
+			setup: func(t *testing.T) *loadBalancer {
+				lb := newTestLB(t, "zone1")
+				lb.databases = failingDatabaseRegistry{}
+				return lb
+			},
+		},
+		{
+			name:     "no registry",
+			database: otherDB,
 			setup: func(t *testing.T) *loadBalancer {
 				return newTestLB(t, "zone1")
 			},
 		},
 		{
-			name: "no pooler cache",
+			name:     "no pooler cache",
+			database: constants.DefaultPostgresDatabase,
 			setup: func(t *testing.T) *loadBalancer {
 				lb := newTestLB(t, "zone1")
+				withDatabaseRegistry(t, lb, constants.DefaultPostgresDatabase)
 				lb.cache = nil
 				return lb
 			},
@@ -275,7 +349,7 @@ func TestLoadBalancer_KnownOrUndiscoveredDatabaseKeepsCannotConnectNow(t *testin
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			lb := tt.setup(t)
-			target := protoutil.NewTarget(constants.DefaultPostgresDatabase, constants.DefaultTableGroup, "0", query.Mode_MODE_WRITABLE)
+			target := protoutil.NewTarget(tt.database, constants.DefaultTableGroup, "0", query.Mode_MODE_WRITABLE)
 
 			_, err := lb.getConnection(target)
 			require.Error(t, err)
