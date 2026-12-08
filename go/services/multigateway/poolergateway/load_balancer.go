@@ -19,6 +19,7 @@ import (
 	"errors"
 	"log/slog"
 	"math/rand/v2"
+	"strings"
 	"sync"
 	"time"
 
@@ -465,15 +466,20 @@ func (lb *loadBalancer) getConnection(target *query.Target) (*poolerConnection, 
 // other outcome (no registry, a pooler serving the database, a lookup error)
 // reports the database as known.
 func (lb *loadBalancer) isUnknownDatabase(database string) bool {
-	if lb.databases == nil {
-		return false
-	}
 	if lb.cache != nil {
 		for _, entry := range lb.cache.All() {
 			if entry.Pooler.GetShardRef().GetDatabase() == database {
 				return false
 			}
 		}
+	}
+	if lb.databases == nil {
+		return false
+	}
+	// A name that is not a single path segment cannot be registered, and
+	// reading it would resolve outside the registry's directory.
+	if database == "" || database == "." || database == ".." || strings.Contains(database, "/") {
+		return true
 	}
 	ctx, cancel := context.WithTimeout(lb.ctx, databaseLookupTimeout)
 	defer cancel()

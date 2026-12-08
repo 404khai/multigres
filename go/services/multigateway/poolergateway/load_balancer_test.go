@@ -363,6 +363,23 @@ func TestLoadBalancer_RegisteredOrUnverifiedDatabaseKeepsCannotConnectNow(t *tes
 	}
 }
 
+func TestLoadBalancer_NonSegmentDatabaseNameSkipsRegistry(t *testing.T) {
+	for _, database := range []string{"../shadow", "a/b", "..", "."} {
+		t.Run(database, func(t *testing.T) {
+			lb := newTestLB(t, "zone1")
+			// A registry read would fail and keep 57P03; only skipping it
+			// yields 3D000.
+			lb.databases = failingDatabaseRegistry{}
+			target := protoutil.NewTarget(database, constants.DefaultTableGroup, "0", query.Mode_MODE_WRITABLE)
+
+			_, err := lb.getConnection(target)
+			var diagnostic *mterrors.PgDiagnostic
+			require.ErrorAs(t, err, &diagnostic)
+			assert.Equal(t, mterrors.PgSSInvalidCatalogName, diagnostic.Code)
+		})
+	}
+}
+
 func TestLoadBalancer_GetConnection_NoMatch(t *testing.T) {
 	lb := newTestLB(t, "zone1")
 
