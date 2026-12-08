@@ -17,6 +17,7 @@ package poolergateway
 import (
 	"context"
 	"errors"
+	"fmt"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -376,6 +377,31 @@ func TestLoadBalancer_NonSegmentDatabaseNameSkipsRegistry(t *testing.T) {
 			var diagnostic *mterrors.PgDiagnostic
 			require.ErrorAs(t, err, &diagnostic)
 			assert.Equal(t, mterrors.PgSSInvalidCatalogName, diagnostic.Code)
+		})
+	}
+}
+
+func TestLoadBalancer_LocalPoolerOnlyReportsOtherDatabasesUnknown(t *testing.T) {
+	for _, withRegistry := range []bool{true, false} {
+		t.Run(fmt.Sprintf("registry=%v", withRegistry), func(t *testing.T) {
+			lb := newTestLB(t, "zone1")
+			addPoolerForTest(t, lb, createTestMultipooler("local", "zone1", constants.DefaultTableGroup, "0", clustermetadatapb.PoolerType_REPLICA))
+			if withRegistry {
+				withDatabaseRegistry(t, lb, constants.DefaultPostgresDatabase, "other_db")
+			}
+			lb.localPoolerOnly = true
+
+			for _, database := range []string{"other_db", "no_such_db"} {
+				target := protoutil.NewTarget(database, constants.DefaultTableGroup, "0", query.Mode_MODE_WRITABLE)
+				_, err := lb.getConnection(target)
+				var diagnostic *mterrors.PgDiagnostic
+				require.ErrorAs(t, err, &diagnostic)
+				assert.Equal(t, mterrors.PgSSInvalidCatalogName, diagnostic.Code, database)
+			}
+
+			target := protoutil.NewTarget(constants.DefaultPostgresDatabase, constants.DefaultTableGroup, "0", query.Mode_MODE_WRITABLE)
+			_, err := lb.getConnection(target)
+			assert.True(t, isNoWritablePrimaryError(err), "the local pooler's own database keeps 57P03")
 		})
 	}
 }

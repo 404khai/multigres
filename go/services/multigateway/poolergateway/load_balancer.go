@@ -224,6 +224,10 @@ type loadBalancer struct {
 	// routing fails to decide whether the database exists. May be nil.
 	databases databaseRegistry
 
+	// localPoolerOnly is set when the cache holds only the in-process pooler,
+	// seeded from its record: no other database can ever be routed.
+	localPoolerOnly bool
+
 	// onLeaderServing is called when a new consensus leader is observed
 	// serving via its health stream. Used to stop failover buffering for
 	// the shard. May be nil.
@@ -278,6 +282,10 @@ type loadBalancerOpts struct {
 	// Databases is the topology's database registry, used to report an
 	// unregistered database as 3D000 instead of 57P03. Optional.
 	Databases databaseRegistry
+
+	// LocalPoolerOnly marks a cache seeded with only the in-process pooler's
+	// record, so a database it does not serve is unknown. Optional.
+	LocalPoolerOnly bool
 }
 
 // databaseRegistry reads database records from the global topology.
@@ -303,6 +311,7 @@ func newLoadBalancer(opts loadBalancerOpts) *loadBalancer {
 		highReplicationLagToleranceNs: opts.HighTolerance.Nanoseconds(),
 		cache:                         opts.Cache,
 		databases:                     opts.Databases,
+		localPoolerOnly:               opts.LocalPoolerOnly,
 	}
 }
 
@@ -464,13 +473,18 @@ func (lb *loadBalancer) getConnection(target *query.Target) (*poolerConnection, 
 // registered database whose poolers are restarting or not yet discovered must
 // keep the retryable 57P03, so only a NoNode from the registry counts. Any
 // other outcome (no registry, a pooler serving the database, a lookup error)
-// reports the database as known.
+// reports the database as known. The exception is a gateway that only routes
+// to its in-process pooler, which knows every database it can serve.
 func (lb *loadBalancer) isUnknownDatabase(database string) bool {
 	if lb.cache != nil {
-		for _, entry := range lb.cache.All() {
+		entries := lb.cache.All()
+		for _, entry := range entries {
 			if entry.Pooler.GetShardRef().GetDatabase() == database {
 				return false
 			}
+		}
+		if lb.localPoolerOnly && len(entries) > 0 {
+			return true
 		}
 	}
 	if lb.databases == nil {

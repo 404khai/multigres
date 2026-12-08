@@ -246,6 +246,7 @@ func NewPoolerGateway(opts PoolerGatewayOpts) *PoolerGateway {
 		OnLeaderServing: onLeaderServing,
 		Cache:           cache,
 		Databases:       opts.Source,
+		LocalPoolerOnly: opts.LocalPooler != nil && opts.LocalPooler.Record != nil,
 	})
 
 	onHealthUpdate := lb.onPoolerHealthUpdate
